@@ -546,6 +546,40 @@ def test_ring_timeout_negative_rejected(c):
     assert resp["error"]["code"] == "invalid_params", resp
 
 
+def test_max_calls_default_is_one(c):
+    resp = c.call("config.get_max_calls")
+    assert resp["ok"] is True, resp
+    assert resp["result"] == {"max_calls": 1}, resp
+
+
+def test_max_calls_one_accepted(c):
+    resp = c.call("config.set_max_calls", {"max_calls": 1})
+    assert resp["ok"] is True, resp
+    assert resp["result"] == {}, resp
+
+
+def test_max_calls_above_one_not_implemented(c):
+    resp = c.call("config.set_max_calls", {"max_calls": 2})
+    assert resp["ok"] is False, resp
+    assert resp["error"]["code"] == "not_implemented", resp
+
+    # Refused, not half-applied.
+    resp = c.call("config.get_max_calls")
+    assert resp["result"] == {"max_calls": 1}, resp
+
+
+def test_max_calls_zero_rejected(c):
+    resp = c.call("config.set_max_calls", {"max_calls": 0})
+    assert resp["ok"] is False, resp
+    assert resp["error"]["code"] == "invalid_params", resp
+
+
+def test_max_calls_missing_param(c):
+    resp = c.call("config.set_max_calls", {})
+    assert resp["ok"] is False, resp
+    assert resp["error"]["code"] == "invalid_params", resp
+
+
 def test_im_typing_without_registration_fails(c):
     c.call("account.configure", {
         "sip_uri": "sip:1000@127.0.0.1:1",
@@ -675,6 +709,11 @@ TESTS = [
     test_ring_timeout_can_be_disabled_again,
     test_ring_timeout_missing_param,
     test_ring_timeout_negative_rejected,
+    test_max_calls_default_is_one,
+    test_max_calls_one_accepted,
+    test_max_calls_above_one_not_implemented,
+    test_max_calls_zero_rejected,
+    test_max_calls_missing_param,
     test_malformed_video_env_does_not_stop_the_daemon,
     test_video_env_override_starts_cleanly,
     test_vad_can_be_enabled_by_env,

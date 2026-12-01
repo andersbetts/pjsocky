@@ -25,9 +25,11 @@ PJ_BEGIN_DECL
  * "1.0.0-draft" once the v1 command surface was considered stable enough
  * to tag - see the note at the top of PROTOCOL.md. 1.1.0 added the
  * `version.get` command and the `pjsip_version` field, both additive.
+ * 1.2.0 added `config.set_max_calls`/`config.get_max_calls` and the
+ * `not_implemented` error code.
  * Any future breaking change bumps to 2.x per the same note.
  */
-#define PJSOCKY_PROTOCOL_VERSION "1.1.0"
+#define PJSOCKY_PROTOCOL_VERSION "1.2.0"
 
 /*
  * Add `protocol_version`, `daemon_version` and `pjsip_version` to `obj`.

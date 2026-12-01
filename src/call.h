@@ -86,6 +86,18 @@ pj_status_t pjsocky_call_remote_offered_video(pjsua_call_id call_id,
 void pjsocky_call_set_ring_timeout(unsigned seconds);
 unsigned pjsocky_call_get_ring_timeout(void);
 
+/*
+ * How many calls the daemon holds at once. 1 (the default) is the only
+ * value implemented: an incoming call that arrives while any other call
+ * exists - up, ringing, dialling or still being torn down - is rejected
+ * with 486 Busy Here and never reported to the client. 0 is PJ_EINVAL;
+ * anything above 1 is refused with PJ_ENOTSUP and logged, because
+ * concurrent calls are not implemented. See docs/PROTOCOL.md's
+ * "config.set_max_calls".
+ */
+pj_status_t pjsocky_call_set_max_calls(unsigned max_calls);
+unsigned pjsocky_call_get_max_calls(void);
+
 /* String name of a pjsip_inv_state value, e.g. "CONFIRMED" - shared
  * between the call_state event builder and call.get_info's "state"
  * field so the mapping only lives in one place. */
@@ -94,8 +106,10 @@ const char *pjsocky_call_state_str(pjsip_inv_state state);
 /*
  * Callbacks to assign to pjsua_config.cb before pjsua_init(). Push
  * call_state/call_media_state/incoming_call events (docs/PROTOCOL.md)
- * via proto/events.c. on_incoming_call does NOT auto-answer or
- * auto-reject - the client must call call.answer or call.hangup.
+ * via proto/events.c. on_incoming_call does NOT auto-answer, and
+ * auto-rejects only a call beyond max_calls (or, later, one that rings
+ * past the ring timeout) - otherwise the client must call call.answer or
+ * call.hangup.
  */
 void pjsocky_call_on_call_state(pjsua_call_id call_id, pjsip_event *e);
 void pjsocky_call_on_call_media_state(pjsua_call_id call_id);

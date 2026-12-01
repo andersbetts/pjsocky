@@ -222,6 +222,58 @@ def test_ring_timeout_auto_rejects(c):
     )
 
 
+def test_second_incoming_call_rejected_busy(c):
+    """Requires the same external caller as test_incoming_call_and_answer.
+    With a call up, an incoming call must be turned away with 486 Busy
+    Here and never reported: no incoming_call, and no call_state that a
+    one-call client would read as its own call ending. The established
+    call must be untouched. The 486 itself is only visible on the wire
+    and in the daemon log, so main() checks the log for it afterwards -
+    see expect_log."""
+    c.call("account.configure", account_params())
+    c.call("account.register")
+    wait_for_event(c, "reg_state")
+
+    peer_uri = os.environ["PJSOCKY_TEST_ASTERISK_PEER_URI"]
+    resp = c.call("call.dial", {"uri": peer_uri, "video": False})
+    assert resp["ok"] is True, resp
+    call_id = resp["result"]["call_id"]
+
+    event = wait_for_event(c, "call_state", timeout=15)
+    while event["data"]["state"] not in ("CONFIRMED", "DISCONNECTED"):
+        event = wait_for_event(c, "call_state", timeout=15)
+    assert event["data"]["state"] == "CONFIRMED", event
+
+    # Same prompt text as the other incoming tests: it is the runner's cue
+    # to originate a call to this endpoint.
+    print("  waiting up to 30s for an incoming call to "
+          f"{os.environ['PJSOCKY_TEST_ASTERISK_SIP_URI']} (to reject) ...")
+    deadline = time.time() + 15
+    while time.time() < deadline:
+        c.sock.settimeout(max(0.1, deadline - time.time()))
+        try:
+            event = c.read_event()
+        except (TimeoutError, OSError):
+            break
+        assert event["event"] != "incoming_call", (
+            f"second call was reported instead of rejected: {event}")
+        if event["event"] in ("call_state", "call_media_state"):
+            assert event["data"]["call_id"] == call_id, (
+                f"event for a call other than the one up: {event}")
+            assert event["data"].get("state") != "DISCONNECTED", (
+                f"established call ended: {event}")
+
+    c.sock.settimeout(10)
+    resp = c.call("call.get_info", {"call_id": call_id})
+    assert resp["ok"] is True, resp
+    assert resp["result"]["state"] == "CONFIRMED", resp
+
+    c.call("call.hangup_all")
+
+
+test_second_incoming_call_rejected_busy.expect_log = "rejected with 486 Busy Here"
+
+
 TESTS = [
     test_register_against_real_pbx,
     test_outgoing_audio_call,
@@ -229,6 +281,7 @@ TESTS = [
     test_im_send_and_message_status,
     test_incoming_call_and_answer,
     test_ring_timeout_auto_rejects,
+    test_second_incoming_call_rejected_busy,
 ]
 
 
@@ -252,7 +305,8 @@ def main():
     for test_fn in TESTS:
         name = test_fn.__name__
         if name in ("test_incoming_call_and_answer",
-                     "test_ring_timeout_auto_rejects") and not os.environ.get(
+                     "test_ring_timeout_auto_rejects",
+                     "test_second_incoming_call_rejected_busy") and not os.environ.get(
             "PJSOCKY_TEST_ASTERISK_PEER_URI"
         ):
             print(f"SKIP  {name}: needs a caller, but no way to prompt one "
@@ -265,9 +319,17 @@ def main():
             client = Client(SOCK_PATH, timeout=35)
             try:
                 test_fn(client)
-                print(f"PASS  {name}")
             finally:
                 client.close()
+            # What a test can only prove from the daemon's side - e.g. a
+            # rejection the client is deliberately never told about.
+            expect_log = getattr(test_fn, "expect_log", None)
+            if expect_log:
+                log = proc.log()
+                if expect_log not in log:
+                    raise AssertionError(
+                        f"daemon log has no {expect_log!r}:\n{log}")
+            print(f"PASS  {name}")
         except Exception as e:
             print(f"FAIL  {name}: {e}")
             log = proc.log()

@@ -5,6 +5,24 @@ separately against docs/PROTOCOL.md (reported in the `hello` event);
 protocol changes are called out explicitly here because they are the
 public API.
 
+## Unreleased — protocol 1.2.0
+
+### Signalling
+
+- **A second incoming call is rejected with 486 Busy Here.** pjsua accepts
+  several calls at once, and a call arriving while another was up, ringing or
+  dialling was reported to the client like any other, and replaced the
+  daemon's current call. A client that tracks one call then hung up the
+  newcomer instead of its own call, and read the newcomer's teardown as its
+  own call ending. That left a live call that nothing could hang up. The
+  second call is now turned away before any event is sent for it. Its
+  teardown also no longer cancels the established call's video watchdog and
+  media report.
+- **`config.set_max_calls` / `config.get_max_calls`** (protocol 1.2.0). `1`,
+  the default, is the behaviour above and the only value implemented. A
+  larger value fails with the new `not_implemented` error code and an error
+  line in the log, rather than being accepted and ignored. (AI-assisted.)
+
 ## 0.2.1 — protocol 1.1.0
 
 ### Media

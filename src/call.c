@@ -19,6 +19,25 @@ static pjsua_call_id g_call_id = PJSUA_INVALID_ID;
 static unsigned g_ring_timeout_sec = 0;
 
 /*
+ * How many calls the daemon holds at once - see pjsocky_call_set_max_calls().
+ * 1 is the only value implemented: an incoming call that arrives while any
+ * other call exists is rejected in on_incoming_call and never reaches the
+ * client.
+ */
+static unsigned g_max_calls = 1;
+
+/*
+ * Calls rejected for exceeding g_max_calls, by call_id. pjsua still reports
+ * their teardown through on_call_state - possibly from inside the hangup in
+ * on_incoming_call itself - and none of it may reach the client or touch the
+ * state kept for the call that is up: a client that tracks one call reads
+ * any call_state DISCONNECTED as *its* call ending. Set before the hangup,
+ * cleared on the rejected call's DISCONNECTED, after which pjsua may reuse
+ * the id.
+ */
+static pj_bool_t g_rejected[PJSUA_MAX_CALLS];
+
+/*
  * Armed only while an incoming call is ringing and g_ring_timeout_sec >
  * 0; disarmed as soon as that call leaves INCOMING/EARLY state
  * (answered or hung up) or the timer itself fires and auto-rejects it.
@@ -182,6 +201,57 @@ void pjsocky_call_set_ring_timeout(unsigned seconds)
 unsigned pjsocky_call_get_ring_timeout(void)
 {
     return g_ring_timeout_sec;
+}
+
+pj_status_t pjsocky_call_set_max_calls(unsigned max_calls)
+{
+    if (max_calls == 0)
+        return PJ_EINVAL;
+
+    if (max_calls > 1) {
+        /* Refused loudly rather than accepted and ignored: a client that
+         * asks for concurrent calls is built to rely on them, and the
+         * one-call model underneath (g_call_id, call.hangup_all,
+         * status.get) would mix their events up instead. */
+        PJ_LOG(1, (THIS_FILE, "config.set_max_calls %u refused: concurrent "
+                   "calls are not implemented, only max_calls 1 is",
+                   max_calls));
+        return PJ_ENOTSUP;
+    }
+
+    g_max_calls = max_calls;
+    return PJ_SUCCESS;
+}
+
+unsigned pjsocky_call_get_max_calls(void)
+{
+    return g_max_calls;
+}
+
+/* Any call other than `call_id` that pjsua still holds - established,
+ * ringing, dialling or still being torn down. A call that is going away
+ * counts: until its DISCONNECTED it shares the sound device and the
+ * client's idea of "the" call, and a caller turned away with 486 can
+ * simply try again. */
+static pj_bool_t other_call_exists(pjsua_call_id call_id)
+{
+    pjsua_call_id ids[PJSUA_MAX_CALLS];
+    unsigned count = PJ_ARRAY_SIZE(ids);
+    unsigned i;
+
+    if (pjsua_enum_calls(ids, &count) != PJ_SUCCESS)
+        return PJ_FALSE;
+
+    for (i = 0; i < count; i++) {
+        if (ids[i] != call_id)
+            return PJ_TRUE;
+    }
+    return PJ_FALSE;
+}
+
+static pj_bool_t is_rejected(pjsua_call_id call_id)
+{
+    return call_id >= 0 && call_id < PJSUA_MAX_CALLS && g_rejected[call_id];
 }
 
 static void cancel_ring_timer(void)
@@ -414,6 +484,15 @@ void pjsocky_call_on_call_state(pjsua_call_id call_id, pjsip_event *e)
     status = pjsua_call_get_info(call_id, &info);
     if (status != PJ_SUCCESS) {
         PJ_PERROR(1, (THIS_FILE, status, "pjsua_call_get_info() failed"));
+        return;
+    }
+
+    /* A call turned away for exceeding max_calls: the client never heard
+     * of it, and its DISCONNECTED must not cancel the established call's
+     * watchdog and media report below. */
+    if (is_rejected(call_id)) {
+        if (info.state == PJSIP_INV_STATE_DISCONNECTED)
+            g_rejected[call_id] = PJ_FALSE;
         return;
     }
 
@@ -908,24 +987,35 @@ void pjsocky_call_on_incoming_call(pjsua_acc_id acc_id, pjsua_call_id call_id,
     PJ_UNUSED_ARG(acc_id);
     PJ_UNUSED_ARG(rdata);
 
-    /*
-     * v1 tracks one call at a time (CONTEXT.md), same as
-     * pjsocky_call_dial() does for outgoing calls. A second incoming
-     * call while one is already active is NOT rejected here - pjsua
-     * itself allows up to PJSUA_MAX_CALLS concurrently, and this
-     * callback still fires and still pushes an incoming_call event for
-     * it. It's answerable/hangup-able by its own call_id regardless,
-     * but it will clobber what g_call_id (and therefore
-     * status.get/call.hangup_all) considers "the" current call. Not
-     * defended against yet - see CONTEXT.md's robustness-pass TODO.
-     */
-    g_call_id = call_id;
-
     status = pjsua_call_get_info(call_id, &info);
     if (status != PJ_SUCCESS) {
         PJ_PERROR(1, (THIS_FILE, status, "pjsua_call_get_info() failed"));
         return;
     }
+
+    /*
+     * v1 holds one call at a time (CONTEXT.md, max_calls 1). pjsua itself
+     * accepts up to PJSUA_MAX_CALLS, so a second INVITE arrives here like
+     * any other - and reporting it would hand the client a second call_id
+     * whose events it cannot tell from the first's, while g_call_id (and
+     * with it call.hangup_all and status.get) moved to the newcomer. The
+     * call that was up would then be one nobody can hang up.
+     *
+     * So it is turned away before anything knows about it: 486 Busy Here,
+     * which is what it is, and no event. Marked first, because pjsua may
+     * report its DISCONNECTED from inside the hangup.
+     */
+    if (other_call_exists(call_id)) {
+        PJ_LOG(3, (THIS_FILE, "call %d from %.*s: rejected with 486 Busy "
+                   "Here - another call is in progress (max_calls %u)",
+                   call_id, (int)info.remote_info.slen, info.remote_info.ptr,
+                   g_max_calls));
+        g_rejected[call_id] = PJ_TRUE;
+        pjsua_call_hangup(call_id, PJSIP_SC_BUSY_HERE, NULL, NULL);
+        return;
+    }
+
+    g_call_id = call_id;
 
     if (g_ring_timeout_sec > 0) {
         pj_time_val delay;

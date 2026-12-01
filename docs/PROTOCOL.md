@@ -1,6 +1,6 @@
 # pjsocky control protocol
 
-Version: **1.1.0** (tagged — this document is now append-only within the
+Version: **1.2.0** (tagged — this document is now append-only within the
 1.x line: fields may be added, never removed or repurposed. Breaking
 changes bump to 2.x and must be negotiable, see
 [Versioning](#versioning)).
@@ -228,6 +228,7 @@ problem; it exits only on SIGINT/SIGTERM or a fatal startup error.
 | `not_found`            | Referenced `acc_id`/`call_id`/device id does not exist            |
 | `pjsua_error`          | Underlying `pjsua_*` call returned non-`PJ_SUCCESS`; `message` carries `pj_strerror()` text |
 | `connection_refused`   | Sent to a second concurrent connection attempt, then socket closed |
+| `not_implemented`      | `params` are valid but ask for something the daemon does not do yet (added in 1.2.0) |
 | `internal_error`       | Unexpected daemon-side failure                                    |
 
 ## Commands
@@ -426,6 +427,27 @@ affect one already ringing. Result: `{}`. See
 Params: none. Result: `{"seconds": 30}` — the value last set via
 `config.set_ring_timeout`, or `0` if never set.
 
+### `config.set_max_calls`
+
+Added in protocol 1.2.0. Params: `{"max_calls": 1}` (required, integer
+>= 1). How many calls the daemon holds at once. `1` is the default and
+the only value implemented: an incoming call that arrives while any
+other call exists — established, ringing, dialling, or still being torn
+down — is rejected with `486 Busy Here` before the client hears of it.
+No `incoming_call`, `call_state` or `call_media_state` event is sent for
+it, so a client only ever sees the one call it is handling. `call.dial`
+is not limited by this: a client may dial while its previous call is
+still being torn down.
+
+Any value above `1` fails with `not_implemented` — concurrent calls are
+a [non-goal](#non-goals) of v1, and a client that asks for them is
+built to rely on them, so it is refused rather than accepted and
+ignored. `0` fails with `invalid_params`. Result: `{}`.
+
+### `config.get_max_calls`
+
+Added in protocol 1.2.0. Params: none. Result: `{"max_calls": 1}`.
+
 ### `im.send`
 
 Params: `{"to": "sip:100@example.com", "content": "hello", "mime_type": "text/plain"}`
@@ -530,9 +552,11 @@ tracks the real state explicitly instead of deriving it from that flag.)
 {"event": "incoming_call", "data": {"call_id": 0, "acc_id": 0, "from": "sip:200@example.com", "has_video": false}}
 ```
 Fired from `on_incoming_call`. The daemon does **not** auto-answer. It
-auto-*rejects* only if a ring timeout has been configured via
-`config.set_ring_timeout` (disabled, i.e. unbounded ring, by default) —
-otherwise the client must call `call.answer` or `call.hangup`, and the
+auto-*rejects* a call that would exceed `max_calls` (always, since 1.2.0:
+see `config.set_max_calls` — no event is fired for that call at all), and
+one that rings past a ring timeout configured via
+`config.set_ring_timeout` (disabled, i.e. unbounded ring, by default).
+Otherwise the client must call `call.answer` or `call.hangup`, and the
 call rings until the client acts or the remote cancels.
 
 ### `call_state`
@@ -630,7 +654,9 @@ Deliberately out of scope for v1 (mirrors `CONTEXT.md`) — do not add
 commands/events for these without updating the design decision there
 first:
 
-- Multiple accounts, multiple concurrent calls, call hold/transfer
+- Multiple accounts, multiple concurrent calls, call hold/transfer.
+  `config.set_max_calls` exists so a client can state its expectation;
+  anything above 1 is refused with `not_implemented`
 - Presence (buddy list, subscribe/notify) — instant messaging (SIP
   MESSAGE) is in scope, presence is not
 - In-dialog typing indications (during an active call) — out-of-dialog
