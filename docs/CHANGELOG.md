@@ -5,7 +5,7 @@ separately against docs/PROTOCOL.md (reported in the `hello` event);
 protocol changes are called out explicitly here because they are the
 public API.
 
-## Unreleased — protocol 1.2.0
+## 0.3.0 — protocol 1.2.0
 
 ### Signalling
 
