@@ -498,6 +498,35 @@ static pj_status_t cmd_config_get_ring_timeout(pj_pool_t *pool,
     return PJ_SUCCESS;
 }
 
+static pj_status_t cmd_config_set_max_calls(pj_pool_t *pool,
+                                             const pj_json_elem *params,
+                                             pj_json_elem *result)
+{
+    int max_calls;
+
+    PJ_UNUSED_ARG(pool);
+    PJ_UNUSED_ARG(result);
+
+    if (get_int_member(params, "max_calls", &max_calls) != PJ_SUCCESS ||
+        max_calls < 1)
+    {
+        return PJ_EINVAL;
+    }
+
+    return pjsocky_call_set_max_calls((unsigned)max_calls);
+}
+
+static pj_status_t cmd_config_get_max_calls(pj_pool_t *pool,
+                                             const pj_json_elem *params,
+                                             pj_json_elem *result)
+{
+    PJ_UNUSED_ARG(params);
+
+    pjsocky_json_add_number(pool, result, "max_calls",
+                             (float)pjsocky_call_get_max_calls());
+    return PJ_SUCCESS;
+}
+
 static pj_status_t cmd_im_send(pj_pool_t *pool,
                                 const pj_json_elem *params,
                                 pj_json_elem *result)
@@ -577,6 +606,8 @@ static const cmd_entry CMD_TABLE[] = {
     { "call.answer", &cmd_call_answer },
     { "config.set_ring_timeout", &cmd_config_set_ring_timeout },
     { "config.get_ring_timeout", &cmd_config_get_ring_timeout },
+    { "config.set_max_calls", &cmd_config_set_max_calls },
+    { "config.get_max_calls", &cmd_config_get_max_calls },
     { "im.send", &cmd_im_send },
     { "im.typing", &cmd_im_typing },
 };
@@ -632,6 +663,8 @@ static const char *error_code_for(pj_status_t status)
         return "invalid_state";
     case PJ_EINVAL:
         return "invalid_params";
+    case PJ_ENOTSUP:
+        return "not_implemented";
     default:
         return "pjsua_error";
     }
